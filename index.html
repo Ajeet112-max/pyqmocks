@@ -364,14 +364,14 @@
           <h2 id="activeTestTitle" class="text-base sm:text-lg font-bold text-slate-900">Mock Test</h2>
           <p class="text-xs text-slate-500"><span id="activeAttempted">0</span> Attempted &bull; <span id="activeMarkingInfo">+1 / 0</span></p>
         </div>
-        <div class="flex items-center gap-2.5">
+        <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <div class="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-medium">
             <button type="button" data-tlang="both" class="tlang-btn px-2 py-1 rounded-md bg-white text-indigo-700 shadow-xs">Both</button>
             <button type="button" data-tlang="hi" class="tlang-btn px-2 py-1 rounded-md text-slate-600">HI</button>
             <button type="button" data-tlang="en" class="tlang-btn px-2 py-1 rounded-md text-slate-600">EN</button>
           </div>
           <div class="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-medium">
-            <button type="button" data-tmode="single" class="tmode-btn px-2.5 py-1 rounded-md bg-white text-indigo-700 shadow-xs">1-by-1</button>
+            <button type="button" data-tmode="single" class="tmode-btn px-2.5 py-1 rounded-md bg-white text-indigo-700 shadow-xs whitespace-nowrap">1-by-1</button>
             <button type="button" data-tmode="all" class="tmode-btn px-2.5 py-1 rounded-md text-slate-600">All</button>
           </div>
           <div class="flex items-center gap-1.5 bg-slate-100 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold text-slate-800 tabular-nums">
@@ -1236,12 +1236,29 @@
         const text = lang === "hi" ? entry.text : `${entry.text} / ${q.text}`;
         return { text, optMap, status: "ready" };
       }
-      const apiKey = (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
       const optMap = {};
       opts.forEach(k => { optMap[k] = q.options[k]; });
-      if (!apiKey) return { text: q.text, optMap, status: "no_key" };
       if (_hiPending.has(getHiCacheKey(q))) return { text: q.text, optMap, status: "loading" };
       return { text: q.text, optMap, status: "needs_fetch" };
+    }
+
+    async function translateViaFreeGtx(q, opts) {
+      const sep = "\n|||\n";
+      const parts = [q.text, ...opts.map(k => q.options[k])];
+      const joined = parts.join(sep);
+      const url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=hi&dt=t&q=" + encodeURIComponent(joined);
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!Array.isArray(data) || !Array.isArray(data[0])) return null;
+      const fullHi = data[0].map(seg => (seg && seg[0]) ? seg[0] : "").join("");
+      const hiParts = fullHi.split(/\s*\|\|\|\s*/);
+      if (!hiParts[0] || hiParts[0].trim() === "") return null;
+      const hiOpts = {};
+      opts.forEach((k, i) => {
+        hiOpts[k] = (hiParts[i + 1] && hiParts[i + 1].trim()) ? hiParts[i + 1].trim() : q.options[k];
+      });
+      return { text: hiParts[0].trim(), options: hiOpts };
     }
 
     async function translateQuestionToHindi(q) {
@@ -1251,45 +1268,54 @@
       if (cache[key] && cache[key].text) return true;
       if (_hiPending.has(key)) return false;
 
-      const apiKey = (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
-      if (!apiKey) return false;
-
       _hiPending.add(key);
       if (app.view === "test") renderTestView();
 
       const opts = ["A", "B", "C", "D", "E"].filter(k => q.options[k] && q.options[k].trim() !== "");
       const optsObj = {};
       opts.forEach(k => { optsObj[k] = q.options[k]; });
+      const apiKey = (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
 
-      const prompt = [
-        "Translate this competitive exam MCQ into clear, natural, exam-standard Hindi (Devanagari script). Keep technical acronyms/shortcuts (CPU, RAM, HTTP, MS-Excel, Ctrl+C, etc.) accurate.",
-        'Return ONLY valid JSON with exact keys: {"text": "Hindi question", "options": {"A": "...", "B": "..."}}',
-        "Question: " + q.text,
-        "Options: " + JSON.stringify(optsObj)
-      ].join("\n");
-
-      const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
       let success = false;
       try {
-        for (const modelName of models) {
+        // 1. Try Gemini if user has saved an API key (higher exam-quality Hindi)
+        if (apiKey) {
+          const prompt = [
+            "Translate this competitive exam MCQ into clear, natural, exam-standard Hindi (Devanagari script). Keep technical acronyms/shortcuts (CPU, RAM, HTTP, MS-Excel, Ctrl+C, etc.) accurate.",
+            'Return ONLY valid JSON with exact keys: {"text": "Hindi question", "options": {"A": "...", "B": "..."}}',
+            "Question: " + q.text,
+            "Options: " + JSON.stringify(optsObj)
+          ].join("\n");
+          for (const modelName of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
+            try {
+              const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: prompt }] }],
+                  generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
+                })
+              });
+              if (!res.ok) continue;
+              const json = await res.json();
+              const raw = (json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts && json.candidates[0].content.parts[0] && json.candidates[0].content.parts[0].text) || "";
+              const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+              const parsed = JSON.parse(cleaned);
+              if (parsed && parsed.text) {
+                saveHiCacheEntry(key, { text: String(parsed.text), options: parsed.options || {} });
+                success = true;
+                break;
+              }
+            } catch (e) {}
+          }
+        }
+        // 2. Zero-key automatic free Hindi fallback (no API key needed!)
+        if (!success) {
           try {
-            const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                contents: [{ parts: [{ text: prompt }] }],
-                generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
-              })
-            });
-            if (!res.ok) continue;
-            const json = await res.json();
-            const raw = (json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts && json.candidates[0].content.parts[0] && json.candidates[0].content.parts[0].text) || "";
-            const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-            const parsed = JSON.parse(cleaned);
-            if (parsed && parsed.text) {
-              saveHiCacheEntry(key, { text: String(parsed.text), options: parsed.options || {} });
+            const gtxRes = await translateViaFreeGtx(q, opts);
+            if (gtxRes && gtxRes.text) {
+              saveHiCacheEntry(key, gtxRes);
               success = true;
-              break;
             }
           } catch (e) {}
         }
@@ -1298,7 +1324,7 @@
         if (app.view === "test") renderTestView();
       }
       if (!success) {
-        showToast("Hindi translation failed — check API key or internet.");
+        showToast("Hindi translation failed — check internet connection.");
       }
       return success;
     }
@@ -1310,8 +1336,7 @@
       let hiBanner = "";
       if (disp.status === "loading") {
         hiBanner = `<div class="mb-3 px-3 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-semibold">Translating question to Hindi...</div>`;
-      } else if (disp.status === "no_key") {
-        hiBanner = `<div class="mb-3 px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs">Ye test English-only PDF se bana hai. Hindi me dekhne ke liye Result/Settings me apni <strong>Gemini API key</strong> save karo.</div>`;
+
       } else if (disp.status === "needs_fetch") {
         hiBanner = `<div class="mb-3 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 text-xs"><span>Hindi version available via AI translate</span><button type="button" data-trq="${q.id}" class="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px]">Translate to Hindi</button></div>`;
       }
@@ -1349,7 +1374,7 @@
         area.innerHTML = renderTestQuestionCard(q);
         if ((app.test.lang === "hi" || app.test.lang === "both") && !qHasHindi(q)) {
           const entry = loadHiCache()[getHiCacheKey(q)];
-          if (!(entry && entry.text) && (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim() && !_hiPending.has(getHiCacheKey(q))) {
+          if (!(entry && entry.text) && !_hiPending.has(getHiCacheKey(q))) {
             translateQuestionToHindi(q);
           }
         }
