@@ -241,7 +241,16 @@
             </button>
           </div>
         </div>
-        <div id="publicLibraryGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+        <div class="space-y-3 mb-4">
+          <div class="flex flex-col sm:flex-row sm:items-center gap-2.5">
+            <div id="libraryCategoryTabs" class="flex flex-wrap items-center gap-2 flex-1"></div>
+            <div class="relative w-full sm:w-56">
+              <input id="librarySearchInput" type="search" placeholder="Search test or topic..." class="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-indigo-400 focus:outline-none text-xs text-slate-700" />
+              <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+            </div>
+          </div>
+        </div>
+        <div id="publicLibraryGrid" class="space-y-6">
           <div class="text-xs text-slate-400 italic py-3">Loading papers...</div>
         </div>
       </div>
@@ -1776,29 +1785,124 @@
       const homeLib = document.getElementById("homeLibCount");
       if (homeLib) homeLib.textContent = app.publicLibrary.length;
       if (app.publicLibrary.length === 0) {
-        grid.innerHTML = `<div class="col-span-full text-xs text-slate-400 italic py-2">No pre-loaded papers in the library yet. Upload a PDF below to create your own mock.</div>`;
+        grid.innerHTML = `<div class="text-xs text-slate-400 italic py-2">No pre-loaded papers in the library yet. Upload a PDF below to create your own mock.</div>`;
         return;
       }
 
-      grid.innerHTML = app.publicLibrary.map((p, idx) => `
-        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between gap-3">
-          <div>
-            <div class="flex items-center justify-between gap-2 mb-1.5">
-              <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-bold">${escapeHtml(p.category || "PYQ Paper")}</span>
-              <span class="text-[11px] font-semibold text-slate-500">${(p.questions || []).length} Qs &bull; ${(p.config && p.config.timeMin) || 60}m</span>
+      renderLibraryView();
+    }
+
+    const LIB_CATEGORIES = [
+      { key: "all", label: "All Papers", desc: "All pre-loaded mock tests", badgeCls: "bg-slate-900 text-white", chipCls: "bg-indigo-100 text-indigo-700" },
+      { key: "computer", label: "Computer", desc: "VDO/VPO Topic-wise Computer Tests (01–10)", badgeCls: "bg-sky-600 text-white", chipCls: "bg-sky-100 text-sky-700" },
+      { key: "upgk", label: "UP GK & History", desc: "UP GK, Culture, Economy, Polity & Current Affairs", badgeCls: "bg-indigo-600 text-white", chipCls: "bg-indigo-100 text-indigo-700" },
+      { key: "upsssc_pyq", label: "UPSSSC PYQs", desc: "Mixed Subject & Full-Length Previous Year Papers", badgeCls: "bg-emerald-600 text-white", chipCls: "bg-emerald-100 text-emerald-700" },
+      { key: "up_police", label: "UP Police", desc: "UP Police / Platoon Commander GS Papers", badgeCls: "bg-amber-600 text-white", chipCls: "bg-amber-100 text-amber-800" },
+    ];
+
+    function getPaperGroupKey(p) {
+      const id = String((p && p.id) || "").toLowerCase();
+      const cat = String((p && p.category) || "").toLowerCase();
+      if (id.startsWith("upsssc-computer-test-") || (cat.includes("vdo/vpo") && cat.includes("computer"))) return "computer";
+      if (id.startsWith("upsssc-upgk-test-") || cat.includes("vdo/vpo • up gk") || cat.includes("vdo/vpo • history")) return "upgk";
+      if (cat.includes("up police") || id.includes("platoon-commander")) return "up_police";
+      return "upsssc_pyq";
+    }
+
+    app.libCategory = app.libCategory || "all";
+    app.libSearch = app.libSearch || "";
+
+    function renderLibraryView() {
+      const tabsEl = document.getElementById("libraryCategoryTabs");
+      const grid = document.getElementById("publicLibraryGrid");
+      if (!grid) return;
+
+      const items = (app.publicLibrary || []).map((p, idx) => ({ p, idx, group: getPaperGroupKey(p) }));
+      const counts = { all: items.length };
+      for (const it of items) {
+        counts[it.group] = (counts[it.group] || 0) + 1;
+      }
+
+      if (tabsEl) {
+        tabsEl.innerHTML = LIB_CATEGORIES.filter(c => c.key === "all" || (counts[c.key] || 0) > 0).map(c => {
+          const active = app.libCategory === c.key;
+          const cnt = counts[c.key] || 0;
+          return `<button type="button" data-libcat="${c.key}" class="px-3 py-1.5 rounded-full text-xs font-bold transition border ${active ? c.badgeCls + " border-transparent shadow-xs" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"}">${escapeHtml(c.label)} <span class="${active ? "opacity-90" : "text-slate-400"}">(${cnt})</span></button>`;
+        }).join("");
+      }
+
+      const q = (app.libSearch || "").trim().toLowerCase();
+      const filtered = items.filter(it => {
+        if (app.libCategory !== "all" && it.group !== app.libCategory) return false;
+        if (q) {
+          const hay = `${it.p.title || ""} ${it.p.category || ""} ${it.p.id || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        grid.innerHTML = `<div class="text-center py-8 px-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-xs text-slate-500">No matching tests found. Try clearing the search or choosing another category.</div>`;
+        return;
+      }
+
+      const renderCard = (it, meta) => {
+        const p = it.p;
+        const idx = it.idx;
+        return `
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between gap-3 hover:border-indigo-200 hover:bg-white transition">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-1.5">
+                <span class="px-2 py-0.5 rounded ${meta.chipCls} text-[10px] font-bold">${escapeHtml(p.category || meta.label)}</span>
+                <span class="text-[11px] font-semibold text-slate-500 whitespace-nowrap">${(p.questions || []).length} Qs &bull; ${(p.config && p.config.timeMin) || 60}m</span>
+              </div>
+              <h3 class="text-sm font-bold text-slate-900 leading-snug">${escapeHtml(p.title)}</h3>
             </div>
-            <h3 class="text-sm font-bold text-slate-900 leading-snug">${escapeHtml(p.title)}</h3>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" data-libstart="${idx}" class="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs">
-              Attempt Mock
-            </button>
-            <button type="button" data-libedit="${idx}" class="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold">
-              Edit
-            </button>
-          </div>
-        </div>
-      `).join("");
+            <div class="flex items-center gap-2">
+              <button type="button" data-libstart="${idx}" class="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs">
+                Attempt Mock
+              </button>
+              <button type="button" data-libedit="${idx}" class="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold">
+                Edit
+              </button>
+            </div>
+          </div>`;
+      };
+
+      const sections = LIB_CATEGORIES.filter(c => c.key !== "all").map(meta => {
+        const groupItems = filtered.filter(it => it.group === meta.key);
+        if (groupItems.length === 0) return "";
+        const totalQs = groupItems.reduce((sum, it) => sum + ((it.p.questions || []).length), 0);
+        return `
+          <div class="space-y-3">
+            <div class="flex items-end justify-between gap-2 border-b border-slate-200 pb-1.5">
+              <div>
+                <h3 class="text-sm sm:text-base font-extrabold text-slate-900">${escapeHtml(meta.label)} <span class="text-xs font-bold text-slate-400">(${groupItems.length} ${groupItems.length === 1 ? "paper" : "papers"} &bull; ${totalQs} Qs)</span></h3>
+                <p class="text-[11px] text-slate-500">${escapeHtml(meta.desc)}</p>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              ${groupItems.map(it => renderCard(it, meta)).join("")}
+            </div>
+          </div>`;
+      }).filter(Boolean).join("");
+
+      grid.innerHTML = sections;
+    }
+
+    document.getElementById("libraryCategoryTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-libcat]");
+      if (!btn) return;
+      app.libCategory = btn.dataset.libcat;
+      renderLibraryView();
+    });
+
+    const libSearchEl = document.getElementById("librarySearchInput");
+    if (libSearchEl) {
+      libSearchEl.addEventListener("input", (e) => {
+        app.libSearch = e.target.value || "";
+        renderLibraryView();
+      });
     }
 
     document.getElementById("publicLibraryGrid").addEventListener("click", (e) => {
