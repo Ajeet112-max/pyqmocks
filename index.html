@@ -1189,16 +1189,140 @@
       return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
     }
 
+    // ==================== HINDI AUTO-TRANSLATION & CACHE ====================
+    const HI_CACHE_STORAGE = "pyqmocks_hi_cache_v1";
+    const _hiPending = new Set();
+
+    function qHasHindi(q) {
+      if (!q) return false;
+      return /[\u0900-\u097F]/.test(String(q.text || ""));
+    }
+
+    function getHiCacheKey(q) {
+      return String((q && q.text) || "").trim().slice(0, 240);
+    }
+
+    function loadHiCache() {
+      try {
+        return JSON.parse(localStorage.getItem(HI_CACHE_STORAGE) || "{}") || {};
+      } catch (e) {
+        return {};
+      }
+    }
+
+    function saveHiCacheEntry(key, val) {
+      try {
+        const cache = loadHiCache();
+        cache[key] = val;
+        localStorage.setItem(HI_CACHE_STORAGE, JSON.stringify(cache));
+      } catch (e) {}
+    }
+
+    function getDisplayTextAndOpts(q, lang) {
+      const opts = ["A", "B", "C", "D", "E"].filter(k => q.options[k] && q.options[k].trim() !== "");
+      if (qHasHindi(q) || lang === "en") {
+        const optMap = {};
+        opts.forEach(k => { optMap[k] = formatBilingual(q.options[k], lang); });
+        return { text: formatBilingual(q.text, lang), optMap, status: "ready" };
+      }
+      const cache = loadHiCache();
+      const entry = cache[getHiCacheKey(q)];
+      if (entry && entry.text) {
+        const optMap = {};
+        opts.forEach(k => {
+          const hiOpt = (entry.options && entry.options[k]) ? String(entry.options[k]) : q.options[k];
+          optMap[k] = lang === "hi" ? hiOpt : `${hiOpt} / ${q.options[k]}`;
+        });
+        const text = lang === "hi" ? entry.text : `${entry.text} / ${q.text}`;
+        return { text, optMap, status: "ready" };
+      }
+      const apiKey = (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
+      const optMap = {};
+      opts.forEach(k => { optMap[k] = q.options[k]; });
+      if (!apiKey) return { text: q.text, optMap, status: "no_key" };
+      if (_hiPending.has(getHiCacheKey(q))) return { text: q.text, optMap, status: "loading" };
+      return { text: q.text, optMap, status: "needs_fetch" };
+    }
+
+    async function translateQuestionToHindi(q) {
+      if (!q || qHasHindi(q)) return false;
+      const key = getHiCacheKey(q);
+      const cache = loadHiCache();
+      if (cache[key] && cache[key].text) return true;
+      if (_hiPending.has(key)) return false;
+
+      const apiKey = (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
+      if (!apiKey) return false;
+
+      _hiPending.add(key);
+      if (app.view === "test") renderTestView();
+
+      const opts = ["A", "B", "C", "D", "E"].filter(k => q.options[k] && q.options[k].trim() !== "");
+      const optsObj = {};
+      opts.forEach(k => { optsObj[k] = q.options[k]; });
+
+      const prompt = [
+        "Translate this competitive exam MCQ into clear, natural, exam-standard Hindi (Devanagari script). Keep technical acronyms/shortcuts (CPU, RAM, HTTP, MS-Excel, Ctrl+C, etc.) accurate.",
+        'Return ONLY valid JSON with exact keys: {"text": "Hindi question", "options": {"A": "...", "B": "..."}}',
+        "Question: " + q.text,
+        "Options: " + JSON.stringify(optsObj)
+      ].join("\n");
+
+      const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+      let success = false;
+      try {
+        for (const modelName of models) {
+          try {
+            const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
+              })
+            });
+            if (!res.ok) continue;
+            const json = await res.json();
+            const raw = (json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts && json.candidates[0].content.parts[0] && json.candidates[0].content.parts[0].text) || "";
+            const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+            const parsed = JSON.parse(cleaned);
+            if (parsed && parsed.text) {
+              saveHiCacheEntry(key, { text: String(parsed.text), options: parsed.options || {} });
+              success = true;
+              break;
+            }
+          } catch (e) {}
+        }
+      } finally {
+        _hiPending.delete(key);
+        if (app.view === "test") renderTestView();
+      }
+      if (!success) {
+        showToast("Hindi translation failed — check API key or internet.");
+      }
+      return success;
+    }
+
     function renderTestQuestionCard(q) {
       const sel = app.test.answers[q.id];
       const opts = ["A", "B", "C", "D", "E"].filter(k => q.options[k] && q.options[k].trim() !== "");
+      const disp = getDisplayTextAndOpts(q, app.test.lang);
+      let hiBanner = "";
+      if (disp.status === "loading") {
+        hiBanner = `<div class="mb-3 px-3 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-semibold">Translating question to Hindi...</div>`;
+      } else if (disp.status === "no_key") {
+        hiBanner = `<div class="mb-3 px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs">Ye test English-only PDF se bana hai. Hindi me dekhne ke liye Result/Settings me apni <strong>Gemini API key</strong> save karo.</div>`;
+      } else if (disp.status === "needs_fetch") {
+        hiBanner = `<div class="mb-3 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 text-xs"><span>Hindi version available via AI translate</span><button type="button" data-trq="${q.id}" class="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px]">Translate to Hindi</button></div>`;
+      }
       return `
         <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xs" id="tq-${q.id}">
           <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
             <span class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-xs font-bold">Q. ${q.id} / ${app.questions.length}</span>
             ${app.test.marked[q.id] ? `<span class="text-xs font-semibold text-purple-700 bg-purple-50 px-2 py-0.5 rounded">Marked</span>` : ""}
           </div>
-          <div class="text-base sm:text-lg font-semibold text-slate-900 mb-4 leading-relaxed">${escapeHtml(formatBilingual(q.text, app.test.lang))}</div>
+          ${hiBanner}
+          <div class="text-base sm:text-lg font-semibold text-slate-900 mb-4 leading-relaxed">${escapeHtml(disp.text)}</div>
           <div class="space-y-2.5">
             ${opts.map(k => {
               const isSel = sel === k;
@@ -1206,7 +1330,7 @@
                 <button type="button" data-tqid="${q.id}" data-topt="${k}"
                   class="option-card w-full text-left p-3 rounded-xl border flex items-start gap-3 ${isSel ? "border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600" : "border-slate-200 bg-white"}">
                   <span class="w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-xs font-bold ${isSel ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700"}">${k}</span>
-                  <span class="text-sm sm:text-base pt-0.5">${escapeHtml(formatBilingual(q.options[k], app.test.lang))}</span>
+                  <span class="text-sm sm:text-base pt-0.5">${escapeHtml(disp.optMap[k] || q.options[k])}</span>
                 </button>
               `;
             }).join("")}
@@ -1223,6 +1347,12 @@
         const q = app.questions[app.test.idx];
         app.test.visited[q.id] = true;
         area.innerHTML = renderTestQuestionCard(q);
+        if ((app.test.lang === "hi" || app.test.lang === "both") && !qHasHindi(q)) {
+          const entry = loadHiCache()[getHiCacheKey(q)];
+          if (!(entry && entry.text) && (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim() && !_hiPending.has(getHiCacheKey(q))) {
+            translateQuestionToHindi(q);
+          }
+        }
         nav.classList.remove("hidden");
         document.getElementById("tPrevBtn").disabled = app.test.idx === 0;
         document.getElementById("tNextBtn").textContent = app.test.idx === app.questions.length - 1 ? "Save (Last)" : "Save & Next →";
@@ -1257,6 +1387,13 @@
     }
 
     document.getElementById("testQuestionArea").addEventListener("click", (e) => {
+      const trBtn = e.target.closest("[data-trq]");
+      if (trBtn) {
+        const qid = Number(trBtn.dataset.trq);
+        const q = app.questions.find(x => x.id === qid);
+        if (q) translateQuestionToHindi(q);
+        return;
+      }
       const btn = e.target.closest("[data-tqid]");
       if (!btn || app.test.submitted) return;
       app.test.answers[Number(btn.dataset.tqid)] = btn.dataset.topt;
